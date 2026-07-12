@@ -53,6 +53,99 @@ def buscar_col_idx(ws, nombre):
     return None
 
 
+# ============================================================
+# CODIGO_PRESTADOR — regla del instructivo:
+#   1) BUSCARV contra presmed por nombre (insensible a mayusculas,
+#      igual que el BUSCARV de Excel). Presmed es la fuente autoritativa.
+#   2) Solo si el prestador NO esta en presmed (N/D): derivar el codigo
+#      de id_lugar sacandole el primer digito, y AGREGARLO a presmed.
+#   Nunca se pisan codigos ya cargados (solo se completan vacios).
+#
+# Verificado contra los datos reales (2026-07): derivar SIEMPRE de id_lugar
+# difiere de presmed en ~2% de los profesionales (hay id_lugar sin digito
+# de prefijo), por eso presmed manda y la derivacion es solo fallback.
+# ============================================================
+
+def construir_mapa_presmed(df_presmed, col_mp, col_nro):
+    """Devuelve (mapa, presentes):
+    mapa: nombre.lower() -> nro prestador (primer match con nro, como BUSCARV)
+    presentes: set de nombres.lower() que existen en presmed (aunque sin nro)."""
+    mapa = {}
+    presentes = set()
+    for nombre, nro in zip(df_presmed[col_mp], df_presmed[col_nro]):
+        nombre = str(nombre).strip() if pd.notna(nombre) else ""
+        if not nombre or nombre.lower() in ("nan", "none"):
+            continue
+        clave = nombre.lower()
+        presentes.add(clave)
+        if pd.isna(nro):
+            continue
+        # pandas lee la columna como float si hay vacios: 285084.0 -> '285084'
+        if isinstance(nro, float) and nro.is_integer():
+            nro = int(nro)
+        nro = str(nro).strip()
+        if nro and nro.lower() not in ("nan", "none") and clave not in mapa:
+            mapa[clave] = nro
+    return mapa, presentes
+
+
+def completar_codigos_prestador(ws, col_prof_idx, col_cod_idx, col_id_idx, mapa, presentes):
+    """Completa los codigo_prestador VACIOS de la hoja BASE.
+    Devuelve (stats, nuevos): nuevos = [(nombre, codigo_derivado)] para agregar a presmed."""
+    stats = {"ya_tenian": 0, "por_presmed": 0, "derivados": 0,
+             "sin_datos": 0, "en_presmed_sin_nro": 0}
+    nuevos = {}
+    avisados_sin_nro = set()
+
+    for row_idx in range(2, ws.max_row + 1):
+        cod_actual = str(ws.cell(row=row_idx, column=col_cod_idx).value or "").strip()
+        if cod_actual not in ("", "nan", "None"):
+            stats["ya_tenian"] += 1
+            continue
+
+        nombre = str(ws.cell(row=row_idx, column=col_prof_idx).value or "").strip()
+        clave = nombre.lower()
+        nro = mapa.get(clave) if nombre else None
+
+        if nro:
+            ws.cell(row=row_idx, column=col_cod_idx).value = int(nro) if nro.isdigit() else nro
+            stats["por_presmed"] += 1
+            continue
+
+        id_lugar = str(ws.cell(row=row_idx, column=col_id_idx).value or "").strip()
+        if id_lugar in ("", "nan", "None") or len(id_lugar) < 2:
+            stats["sin_datos"] += 1
+            continue
+
+        derivado = id_lugar[1:]
+        ws.cell(row=row_idx, column=col_cod_idx).value = int(derivado) if derivado.isdigit() else derivado
+        stats["derivados"] += 1
+
+        if nombre and clave in presentes:
+            # Existe en presmed pero sin numero cargado: derivamos para la BASE
+            # pero NO lo duplicamos en presmed; queda avisado para arreglar a mano.
+            stats["en_presmed_sin_nro"] += 1
+            if clave not in avisados_sin_nro:
+                avisados_sin_nro.add(clave)
+                log(f"  ⚠️  '{nombre}' esta en presmed SIN nro; use id_lugar ({derivado}). Revisar presmed.")
+        elif nombre and clave not in nuevos:
+            nuevos[clave] = (nombre, derivado)
+
+    return stats, list(nuevos.values())
+
+
+def parsear_fechas_link(serie):
+    """Parsea fecha_link tolerando ambos formatos. MicroStrategy exporta ISO
+    ('2026-07-01 00:00:01'); parsearlo con dayfirst=True lo malinterpreta
+    (leeria 7 de enero), por eso ISO se intenta PRIMERO."""
+    s = serie.astype(str).str.strip()
+    fechas = pd.to_datetime(s, format='%Y-%m-%d %H:%M:%S', errors='coerce')
+    fechas = fechas.fillna(pd.to_datetime(s, format='%Y-%m-%d', errors='coerce'))
+    if fechas.notna().mean() >= 0.9:
+        return fechas
+    return pd.to_datetime(s, dayfirst=True, errors='coerce')
+
+
 def cargar_csv_completo(path):
     with open(path, "r", encoding="utf-8-sig") as f:
         primera_linea = f.readline()
@@ -100,15 +193,19 @@ def procesar():
         log(f"Cargado: {len(df_completo)} filas, {len(df_completo.columns)} columnas")
         archivos_invitaciones_a_mover = []  # nada para mover si usamos el cache
     else:
-        # Glob en lugar de nombres hardcodeados
+        # Glob en lugar de nombres hardcodeados.
+        # ORDEN: por fecha de descarga (mtime), NO alfabetico. El navegador
+        # nombra "x.csv", "x (2).csv", "x (3).csv" y alfabeticamente
+        # " (2)" queda ANTES que "x.csv" -> el compilado arrancaria por el
+        # mes equivocado y la superposicion en la BASE se corre de lugar.
         patron_inv = os.path.join(DOWNLOADS_DIR, 'invitaciones_*.csv')
-        archivos_invitaciones = sorted(glob.glob(patron_inv))
+        archivos_invitaciones = sorted(glob.glob(patron_inv), key=os.path.getmtime)
 
         if not archivos_invitaciones:
             log(f"❌ ERROR: No se encontraron invitaciones_*.csv en {DOWNLOADS_DIR}")
             return False
 
-        log(f"PASO 1 - Encontrados {len(archivos_invitaciones)} archivos de invitaciones")
+        log(f"PASO 1 - Encontrados {len(archivos_invitaciones)} archivos (en orden de descarga):")
         for f in archivos_invitaciones:
             log(f"  • {os.path.basename(f)}")
 
@@ -170,7 +267,7 @@ def procesar():
             hace_3m = pd.Timestamp(date.today() - timedelta(days=91))
             log(f"  Rango esperado: {hace_3m.date()} → {ayer.date()}")
 
-            df_completo["_fecha_parsed"] = pd.to_datetime(df_completo["fecha_link"], dayfirst=True, errors="coerce")
+            df_completo["_fecha_parsed"] = parsear_fechas_link(df_completo["fecha_link"])
             nulas = df_completo["_fecha_parsed"].isna().sum()
             if nulas > 0:
                 log(f"  ⚠️  {nulas} filas con fecha no parseable")
@@ -186,6 +283,30 @@ def procesar():
                 log(f"     Min: {df_completo['_fecha_parsed'].min().date()}  Max: {df_completo['_fecha_parsed'].max().date()}")
 
             df_completo.drop(columns=["_fecha_parsed"], inplace=True)
+
+    # ─────────────────────────────────────────────────────────
+    # PASO 2b: Validar el ancla de la superposicion
+    #   La primera fila del compilado define DESDE DONDE se sobreescribe la
+    #   BASE. Si los archivos se unieron en el orden equivocado, la primera
+    #   fila no es la mas vieja y el pegado quedaria corrido -> abortar.
+    # ─────────────────────────────────────────────────────────
+    log("PASO 2b - Validando orden del compilado (ancla de superposicion)...")
+    col_fecha_v = buscar_columna(df_completo, "fecha_link")
+    if col_fecha_v is None:
+        log("  ⚠️  Sin columna fecha_link; no puedo validar el orden.")
+    else:
+        fechas_v = parsear_fechas_link(df_completo[col_fecha_v])
+        if fechas_v.notna().any():
+            primera_v, minima_v = fechas_v.iloc[0], fechas_v.min()
+            if pd.notna(primera_v) and primera_v != minima_v:
+                log(f"❌ ERROR: la primera fila del compilado ({primera_v}) no es la mas vieja ({minima_v}).")
+                log("   Los archivos se unieron en el orden equivocado y la superposicion")
+                log("   en la BASE quedaria corrida. Volve a bajar los invitaciones_*.csv")
+                log("   en orden (del mes mas viejo al mas nuevo) y reintenta.")
+                return False
+            log(f"  ✅ El compilado arranca en la fecha mas vieja ({minima_v}).")
+        else:
+            log("  ⚠️  No pude parsear ninguna fecha_link; sigo sin validar.")
 
     # ─────────────────────────────────────────────────────────
     # PASO 3: Eliminar columna valor_identificacion_secundario_paciente
@@ -254,55 +375,55 @@ def procesar():
         log("  ✅ Datos pegados.")
 
         # ─────────────────────────────────────────────────────────
-        # PASO 5: Verificar codigo_prestador vs id_lugar
+        # PASO 5: Completar codigo_prestador (BUSCARV presmed → fallback id_lugar)
         # ─────────────────────────────────────────────────────────
-        log("PASO 5 - Verificando codigo_prestador vs id_lugar...")
+        log("PASO 5 - Completando codigo_prestador (presmed primero, id_lugar si N/D)...")
 
-        col_cod_idx = buscar_col_idx(ws, "codigo_prestador")
-        col_id_idx  = buscar_col_idx(ws, "id_lugar")
+        col_cod_idx  = buscar_col_idx(ws, "codigo_prestador")
+        col_id_idx   = buscar_col_idx(ws, "id_lugar")
+        col_prof_idx = buscar_col_idx(ws, "profesional_turno")
 
-        if col_cod_idx is None or col_id_idx is None:
-            log(f"  ⚠️  Columnas no encontradas: codigo_prestador={'OK' if col_cod_idx else 'NO'}, id_lugar={'OK' if col_id_idx else 'NO'}")
+        df_presmed = None
+        col_mp = col_pres = col_nro = None
+        nuevos = []
+
+        if col_cod_idx is None or col_id_idx is None or col_prof_idx is None:
+            log("  ❌ Columnas no encontradas en BASE: "
+                f"codigo_prestador={'OK' if col_cod_idx else 'NO'}, "
+                f"id_lugar={'OK' if col_id_idx else 'NO'}, "
+                f"profesional_turno={'OK' if col_prof_idx else 'NO'}")
         else:
-            corregidas = 0
-            ya_ok = 0
-            sin_id_lugar = 0
-            for row_idx in range(2, ws.max_row + 1):
-                id_lugar_val = str(ws.cell(row=row_idx, column=col_id_idx).value or "").strip()
-                cod_prest_val = str(ws.cell(row=row_idx, column=col_cod_idx).value or "").strip()
+            mapa, presentes = {}, set()
+            if not os.path.exists(archivo_presmed):
+                log(f"  ⚠️  No se encontró presmed — se completa solo con id_lugar (fallback).")
+            else:
+                try:
+                    df_presmed = pd.read_excel(archivo_presmed, engine="openpyxl")
+                except PermissionError:
+                    log("❌ ERROR: presmed abierto en Excel. Cerralo.")
+                    return False
 
-                if id_lugar_val in ("", "nan", "None"):
-                    sin_id_lugar += 1
-                    continue
+                col_mp   = buscar_columna(df_presmed, "medical point")
+                col_pres = buscar_columna(df_presmed, "presmed")
+                col_nro  = buscar_columna(df_presmed, "nro_prestador")
+                if col_nro is None:
+                    col_nro = next((c for c in df_presmed.columns if "prestador" in c.strip().lower()), None)
 
-                esperado = id_lugar_val[1:]
-                if cod_prest_val == esperado:
-                    ya_ok += 1
+                if col_mp is None or col_nro is None:
+                    log(f"  ❌ Columnas no encontradas en presmed (MEDICAL POINT='{col_mp}', NRO='{col_nro}').")
+                    df_presmed = None
                 else:
-                    ws.cell(row=row_idx, column=col_cod_idx).value = esperado
-                    corregidas += 1
+                    mapa, presentes = construir_mapa_presmed(df_presmed, col_mp, col_nro)
+                    log(f"  Presmed: {len(mapa):,} prestadores con nro (de {len(presentes):,} nombres)")
 
-            log(f"  Ya OK: {ya_ok}  Corregidas: {corregidas}  Sin id_lugar: {sin_id_lugar}")
+            stats, nuevos = completar_codigos_prestador(
+                ws, col_prof_idx, col_cod_idx, col_id_idx, mapa, presentes)
 
-        # ─────────────────────────────────────────────────────────
-        # PASO 6: Completar codigo_prestador vacíos
-        # ─────────────────────────────────────────────────────────
-        if col_cod_idx and col_id_idx:
-            log("PASO 6 - Completando codigo_prestador vacíos...")
-            completados = 0
-            sin_datos = 0
-            for row_idx in range(2, ws.max_row + 1):
-                cod_prest_val = str(ws.cell(row=row_idx, column=col_cod_idx).value or "").strip()
-                if cod_prest_val not in ("", "nan", "None"):
-                    continue
-                id_lugar_val = str(ws.cell(row=row_idx, column=col_id_idx).value or "").strip()
-                if id_lugar_val in ("", "nan", "None"):
-                    sin_datos += 1
-                    continue
-                ws.cell(row=row_idx, column=col_cod_idx).value = id_lugar_val[1:]
-                completados += 1
-
-            log(f"  Completados: {completados}  Sin datos: {sin_datos}")
+            log(f"  Ya tenían código: {stats['ya_tenian']:,}")
+            log(f"  Completados por presmed (BUSCARV): {stats['por_presmed']:,}")
+            log(f"  Derivados de id_lugar (N/D): {stats['derivados']:,} "
+                f"(de los cuales {stats['en_presmed_sin_nro']} están en presmed sin nro)")
+            log(f"  Sin nombre ni id_lugar: {stats['sin_datos']:,}")
 
         # Guardar BASE
         try:
@@ -313,63 +434,31 @@ def procesar():
             return False
 
         # ─────────────────────────────────────────────────────────
-        # PASO 7: Actualizar Base de prestadores - presmed
+        # PASO 6: Agregar prestadores nuevos (N/D) a presmed
         # ─────────────────────────────────────────────────────────
-        log("PASO 7 - Actualizando Base de prestadores - presmed...")
+        log("PASO 6 - Actualizando Base de prestadores - presmed...")
 
-        if not os.path.exists(archivo_presmed):
-            log(f"⚠️  No se encontró {archivo_presmed} — salteando paso 7.")
+        if df_presmed is None:
+            log("  ⚠️  Sin presmed utilizable — paso salteado.")
+        elif not nuevos:
+            log("  ✅ No hay prestadores nuevos para agregar.")
         else:
+            filas_nuevas = []
+            for nombre, codigo in nuevos:
+                fila = {col_mp: nombre, col_nro: codigo}
+                if col_pres is not None:
+                    fila[col_pres] = nombre
+                filas_nuevas.append(fila)
+                log(f"  + {nombre} -> {codigo}")
+
+            df_presmed = pd.concat([df_presmed, pd.DataFrame(filas_nuevas)],
+                                   ignore_index=True)
             try:
-                df_presmed = pd.read_excel(archivo_presmed, engine="openpyxl")
+                df_presmed.to_excel(archivo_presmed, index=False, engine="openpyxl")
+                log(f"  ✅ Presmed actualizado ({len(nuevos)} prestadores nuevos).")
             except PermissionError:
-                log(f"❌ ERROR: presmed abierto en Excel.")
+                log(f"  ❌ ERROR: No pude guardar presmed (bloqueado).")
                 return False
-
-            col_prof_idx = buscar_col_idx(ws, "profesional_turno")
-            if col_prof_idx is None or col_cod_idx is None:
-                log("  ❌ No se encontraron profesional_turno o codigo_prestador en BASE.")
-            else:
-                col_mp  = buscar_columna(df_presmed, "medical point")
-                col_nro = buscar_columna(df_presmed, "nro_prestador")
-                if col_nro is None:
-                    col_nro = next((c for c in df_presmed.columns if "prestador" in c.strip().lower()), None)
-
-                log(f"  MEDICAL POINT col : '{col_mp}'")
-                log(f"  NRO PRESTADOR col : '{col_nro}'")
-
-                if col_mp is None or col_nro is None:
-                    log("  ❌ Columnas no encontradas en presmed.")
-                else:
-                    nombres_dict = {}
-                    for row_idx in range(2, ws.max_row + 1):
-                        nombre = str(ws.cell(row=row_idx, column=col_prof_idx).value or "").strip()
-                        codigo = str(ws.cell(row=row_idx, column=col_cod_idx).value or "").strip()
-                        if nombre and nombre not in ("", "nan", "None") and nombre not in nombres_dict:
-                            nombres_dict[nombre] = codigo
-
-                    nombres_presmed = set(
-                        df_presmed[col_mp].dropna().astype(str).str.strip().values
-                    )
-
-                    agregados = 0
-                    for nombre, codigo in nombres_dict.items():
-                        if nombre not in nombres_presmed:
-                            nueva_fila = {col_mp: nombre, col_nro: codigo}
-                            df_presmed = pd.concat(
-                                [df_presmed, pd.DataFrame([nueva_fila])],
-                                ignore_index=True
-                            )
-                            agregados += 1
-
-                    log(f"  Únicos en BASE: {len(nombres_dict)}  Ya existían: {len(nombres_dict) - agregados}  Nuevos: {agregados}")
-
-                    try:
-                        df_presmed.to_excel(archivo_presmed, index=False, engine="openpyxl")
-                        log(f"  ✅ Presmed actualizado.")
-                    except PermissionError:
-                        log(f"  ❌ ERROR: No pude guardar presmed (bloqueado).")
-                        return False
     finally:
         wb_base.close()
 

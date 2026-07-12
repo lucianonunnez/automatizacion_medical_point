@@ -72,17 +72,44 @@ quedan como legado del flujo viejo.
   `consultorio_ubicacion_*`) + `Fecha de descarga` (Y). Tabla: **`Tabla1`**.
   Datos históricos: fecha/hora como tipos reales, formatos `mm-dd-yy` y `h:mm:ss`.
 
+## ✅ RESUELTO (2026-07-12, segunda tanda): regla de `codigo_prestador`
+
+Verificado contra los datos reales (CSV de julio + presmed completo):
+
+- `codigo_prestador` y `profesional` vienen **100% vacíos** de MicroStrategy;
+  el nombre útil es `profesional_turno`.
+- **Regla implementada (la del instructivo): presmed manda.** BUSCARV por
+  nombre contra presmed (insensible a mayúsculas, como Excel) y solo si es
+  N/D se deriva de `id_lugar` sin el primer dígito y se agrega a presmed
+  (nombre en MEDICAL POINT y PRESMED + nro).
+- Derivar SIEMPRE de `id_lugar` (lo que hacía el script antes) difiere de
+  presmed en ~2% de los profesionales — hay `id_lugar` sin dígito de prefijo
+  (ej. Diaz Esteban: presmed `285084`, recortarlo daría `85084`). Eliminado.
+- Los códigos ya cargados **no se pisan** (solo se completan vacíos).
+- Con el CSV real: 17.565/17.566 filas resuelven por presmed; la única
+  excepción es "Curti, Paola R." (está en presmed SIN nro → se deriva y se
+  avisa; corregir presmed a mano).
+
+**Bugs reales encontrados y corregidos en `concatenar_invitaciones.py`:**
+1. El orden alfabético de `sorted()` ponía `"x (2).csv"` ANTES que `"x.csv"`
+   → el compilado arrancaba por el mes equivocado y la superposición en la
+   BASE quedaba corrida. Ahora se ordena por fecha de descarga (mtime) y hay
+   una validación nueva (PASO 2b) que ABORTA si la primera fila del compilado
+   no es la más vieja.
+2. `fecha_link` viene en ISO (`2026-07-01 00:00:01`) y el parseo con
+   `dayfirst=True` la malinterpretaba (leía 7 de enero). Ahora ISO primero.
+
+Pruebas: `pruebas/probar_invitaciones.py` (flujo completo + orden equivocado).
+
 ## 🔜 PRÓXIMOS PASOS
 
 1. **Probar `run.bat` end-to-end en la máquina real** (con los BASE cerrados).
    Primera corrida: verificar que la descarga automática pasa el proxy de la
    empresa; si no, queda el fallback manual (bajar CSV a Downloads).
-2. **`codigo_prestador` (invitaciones):** Luciano va a copiar la fórmula que
-   usa (¿BUSCARV contra presmed primero y `id_lugar` sin el primer dígito solo
-   para N/D, como dice el instructivo? ¿o siempre `id_lugar` como hace hoy
-   `concatenar_invitaciones.py`?). Ajustar PASO 5/6 del script según eso.
-3. **Pulir invitaciones** cuando se confirme la regla: hoy borra
-   `valor_identificacion_secundario_paciente`; confirmar si hay más columnas.
+2. **Confirmar columnas a borrar en invitaciones:** hoy se borra solo
+   `valor_identificacion_secundario_paciente`; Luciano mencionó "algunas
+   columnas" — confirmar si hay más.
+3. **Arreglar presmed a mano:** "Curti, Paola R." está sin NRO. PRESTADOR.
 4. **Camino 2 (PAD):** replicar descarga + limpieza + pegado con Power Automate
    Desktop. Piezas que ya sirven: los Office Scripts corregidos, y el patrón
    "copiar archivo plantilla" para el rollover.
