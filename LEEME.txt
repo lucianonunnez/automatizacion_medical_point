@@ -1,0 +1,51 @@
+MEDICAL POINT - Automatizacion de actualizacion del monitor
+============================================================
+
+QUE HACE
+--------
+1. Descarga el "Reporte Turnos SMG" (Google Sheet) a Downloads.
+   Solo LEE el sheet; nunca lo modifica.
+2. Limpia los datos (igual que los scripts de Excel), valida que el
+   reporte arranque en la fecha de HOY, y pega las filas al final del
+   ultimo "BASE - DISPONIBILIDAD N.xlsx". Si el archivo se llena,
+   crea el N+1 automaticamente con el mismo formato y la misma tabla.
+3. Si hay archivos invitaciones_*.csv en Downloads, los compila en
+   "BASE - MEDICAL POINT 2026.xlsx" y actualiza la base presmed.
+   (Las invitaciones se bajan a mano de MicroStrategy por ahora.)
+
+REQUISITOS
+----------
+- Python 3.10 o mas nuevo (con "Add python.exe to PATH" al instalar).
+- Los Excel BASE tienen que estar CERRADOS mientras corre.
+- Primera vez: run.bat instala solo lo que falta (pandas, openpyxl).
+
+COMO USAR (dia a dia)
+---------------------
+1. (Solo si hay que actualizar invitaciones) Bajar los invitaciones_*.csv
+   de MicroStrategy a Downloads.
+2. Doble clic en run.bat.
+3. Esperar el "=== TODO OK ===". Listo.
+
+SI ALGO FALLA
+-------------
+- Mirar log.txt (el detalle) y estado.txt (el resultado resumido).
+- "la primera fecha del reporte NO es hoy": el sheet esta desactualizado.
+  Avisar a quien lo genera. Si igual hay que procesarlo:
+      python procesar_disponibilidad.py --sin-validar-fecha
+- Si la descarga automatica falla (proxy, permisos): abrir el link del
+  sheet en el navegador, Archivo > Descargar > CSV, guardarlo en
+  Downloads (el nombre tiene que empezar con "reporte_turnos_smg" o
+  "Reporte Turnos SMG") y volver a correr run.bat.
+- "archivo abierto en Excel": cerrar el Excel y volver a correr.
+
+ARCHIVOS
+--------
+run.bat                      Orquestador (doble clic).
+descargar_turnos.py          Baja el sheet a Downloads (solo lectura).
+procesar_disponibilidad.py   Limpia + valida + pega en DISPONIBILIDAD.
+concatenar_invitaciones.py   Compila invitaciones en BASE MEDICAL POINT.
+office_scripts/              Scripts de Excel corregidos (camino Power Automate).
+pruebas/                     Prueba automatica (no toca las bases reales).
+muestras/                    Fragmentos de ejemplo para las pruebas.
+procesados/                  Aca se mueven los CSV ya procesados, por fecha.
+log.txt / estado.txt         Log detallado y estado de la ultima corrida.

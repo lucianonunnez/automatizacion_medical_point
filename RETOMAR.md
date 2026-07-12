@@ -1,87 +1,105 @@
 # RETOMAR — Estado del trabajo (Medical Point)
 
-> Documento para retomar después de reiniciar. Resume qué hicimos, dónde quedamos
-> trabados y qué falta chequear. (Se guarda acá y NO en `progreso.md` porque ese
-> lo sobrescribe el diagnóstico cada vez que corre.)
+> Documento para retomar después de reiniciar. Resume qué hicimos, dónde
+> quedamos y qué falta. (No usar `progreso.md` para esto: lo sobrescribe
+> el diagnóstico viejo cada vez que corre.)
 
-_Última actualización: 2026-05-29_
-
----
-
-## Qué es esta automatización (contexto)
-
-El acceso directo `.url` del Escritorio ("Descarga_medical point - Power Automate")
-dispara un **flujo de Power Automate** que abre **MicroStrategy** y exporta ~20
-`turnos*.csv` (y a veces `invitaciones_*.csv`) a la carpeta **Downloads**. Después,
-dos scripts de Python compilan esos CSV en los Excel BASE compartidos:
-- `compilar2.py` → turnos → `BASE - DISPONIBILIDAD N.xlsx`
-- `concatenar_invitaciones.py` → invitaciones → `BASE - MEDICAL POINT 2026.xlsx` + presmed
-
-`run.bat` orquesta todo: limpia Downloads → dispara el flujo → espera los CSV → procesa.
+_Última actualización: 2026-07-12_
 
 ---
 
-## 🔴 DÓNDE QUEDAMOS TRABADOS (lo más importante)
+## Qué es esta automatización (contexto actual)
 
-El diagnóstico (`prueba.bat`) mostró **0 archivos nuevos**: el flujo **no corre** porque
-Power Automate muestra un cartel de seguridad:
+Actualización diaria (lun–vie antes de las 11:00) del Monitor Medical Point.
+Dos flujos de datos:
 
-> **"Ejecutar flujo — Un origen externo está intentando ejecutar el flujo siguiente:
-> Descarga_medical point. Continúe solo si confía en este origen." → [Continuar] [Cancelar]**
+1. **Turnos disponibles** → ahora salen del Google Sheet **"Reporte Turnos SMG"**
+   (link en `descargar_turnos.py`; el sheet es de solo lectura para nosotros y
+   **jamás se modifica**, solo se descarga). Se limpia y se pega al final del
+   último `BASE - DISPONIBILIDAD N.xlsx`, con rollover automático al N+1.
+2. **Turnos tomados (invitaciones)** → se bajan a mano de MicroStrategy
+   (3 archivos `invitaciones_*.csv`, ventana de 3 meses). Se compilan y se
+   superponen en `BASE - MEDICAL POINT 2026.xlsx` (match por `id_shared_vc`
+   en col. A) + se actualiza la base presmed.
 
-Hasta hacer clic en **Continuar**, no se descarga nada (por eso "abre MicroStrategy pero
-no baja nada"). Al intentar aceptarlo, dijiste que **"no acepta el emergente"** — quedó
-**pendiente definir qué pasa exactamente** al clickear Continuar.
+⚰️ **El flujo viejo PAD → MicroStrategy para turnos está MUERTO** (el Google
+Sheet lo reemplaza). El bloqueo del cartel "Ejecutar flujo / Continuar" ya no
+importa. `compilar2.py`, `prueba_watch.py`, `clic_continuar.py` y `prueba.bat`
+quedan como legado del flujo viejo.
 
----
+## Estrategia acordada: dos caminos en paralelo
 
-## ✅ PRÓXIMO PASO AL RETOMAR
+- **Camino 1 (Python, funcionando):** `run.bat` → `descargar_turnos.py` →
+  `procesar_disponibilidad.py` → `concatenar_invitaciones.py` (si hay CSVs).
+- **Camino 2 (Power Automate Desktop, pendiente):** replicar lo mismo con PAD
+  porque desde el Escritorio/Explorador se llega al SharePoint. Los Office
+  Scripts corregidos para ese camino están en `office_scripts/`.
 
-**1. Aclarar qué hace el botón "Continuar":**
-   - ¿No pasa nada / el cartel queda?
-   - ¿Da error, pide iniciar sesión, permisos o "Premium/Upgrade"?
-   - ¿Se cierra pero igual no descarga?
-   - ¿El botón está deshabilitado o el cartel reaparece en loop?
+## Lo que quedó hecho (2026-07-12)
 
-   Esto define la solución. (Nota: en las capturas se veía "Cambiar a Premium" y
-   "(Upgrade)" en el entorno Swiss Medical — puede que el trigger por URL externa
-   requiera una licencia o un permiso que hoy no está.)
+- **`descargar_turnos.py`** (nuevo): baja el sheet como CSV a Downloads vía URL
+  de export (GET, solo lectura). El sheet es accesible sin login (verificado).
+  Reintentos con backoff, detección de "me devolvieron HTML/login", fallback
+  manual documentado.
+- **`procesar_disponibilidad.py`** (nuevo, reemplaza a `compilar2.py`):
+  - Limpieza portada del Office Script 1 **con correcciones**: paciente vacío
+    viene como `","` (no solo `"-"`); `fecha_turno`/`hora_turno` llegan como
+    TEXTO y se convierten a fecha/hora reales de Excel (crítico para Power BI);
+    valida la estructura (24 columnas en orden) antes de tocar nada.
+  - Validación del Script 2: primera `fecha_turno` = hoy, si no aborta
+    (`--sin-validar-fecha` para forzar).
+  - Pegado **posicional** (A→A … X→X + `Fecha de descarga` en Y) debajo de la
+    última fila con datos reales (escanea col. A de abajo hacia arriba).
+  - Rollover: crea `BASE - DISPONIBILIDAD N+1` copiando el archivo (conserva
+    formato, encabezados y el nombre `Tabla1`) y ajusta el ref de la tabla.
+- **`run.bat` reescrito (v2)**: sin PAD. Descarga → procesa → invitaciones si
+  hay. ASCII + CRLF (⚠️ recordar SIEMPRE al editarlo).
+- **`pruebas/probar_disponibilidad.py`**: prueba end-to-end en carpeta temporal
+  (no toca bases reales): pegado normal, rollover y validación de fecha.
+  ✅ Todas pasan. La muestra está en `muestras/ejemplo_base_disponibilidad.xlsx`.
+- **`office_scripts/`**: Script 1 y 2 corregidos (guard de tabla duplicada,
+  hoja por índice, placeholders `","`, conversión texto→fecha/hora real,
+  validación tolerante a formato ISO).
+- **`LEEME.txt`** creado. Basura `python)` eliminada.
 
-**2. Cuando el flujo SÍ corra:** correr `prueba.bat`, hacer clic en Continuar, y mirar
-   `progreso.md` para confirmar que los archivos aparecen como `turnos*.csv` en Downloads
-   (y con qué nombre exacto bajan).
+## Estructura de datos (referencia rápida)
 
-**3. Decidir el disparador final del flujo:**
-   - (a) **Semi-auto:** clic manual en Continuar y el resto automático. Lo más robusto, cero tooling.
-   - (b) **Auto-clic** del botón Continuar (automatización de navegador). Más frágil.
-   - (c) **Cambiar el trigger** del flujo (ej. HTTP) para evitar el consentimiento. Lo más limpio, hay que tocar el flujo en Power Automate.
+- **Sheet "Reporte Turnos SMG"**: 24 columnas (A `id_turno` … X `domicilio`).
+  `fecha_turno` viene `2026-07-12` (texto), `hora_turno` `08:30:00.000000`,
+  brand `239`, paciente vacío = `","`.
+- **BASE - DISPONIBILIDAD**: 25 columnas = las 24 del sheet en el mismo orden
+  (encabezados renombrados: `telefono`, `email`, `estado`, `Columna1`,
+  `consultorio_ubicacion_*`) + `Fecha de descarga` (Y). Tabla: **`Tabla1`**.
+  Datos históricos: fecha/hora como tipos reales, formatos `mm-dd-yy` y `h:mm:ss`.
 
----
+## 🔜 PRÓXIMOS PASOS
 
-## Lo que YA dejamos hecho
-
-- **Revisión** de la automatización contra `ARQUITECTURA.md`.
-- **`compilar2.py`:** `tqdm` ahora es opcional, salida forzada a UTF-8 (no rompe el log con emojis), inserción con `itertuples` (más rápido).
-- **`concatenar_invitaciones.py`:** UTF-8, `try/finally` para cerrar el workbook (antes había `close()` repetido y frágil), `itertuples`.
-- **`run.bat` reescrito** siguiendo ARQUITECTURA: `chcp 65001` + `PYTHONUTF8`, detección `py -3`→`python`, chequeo de dependencias y `.venv` con `--trusted-host`, mensajes accionables.
-- **Loop de reintentos (3)** en `run.bat`: detecta "no arrancó" (0 CSV), "colgado a mitad" (cuenta estancada) y "timeout"; limpia lo parcial a backup y reintenta. Perillas arriba del archivo: `MAX_INTENTOS`, `ESTANCADO_SEGUNDOS`, `MATAR_PAD` (0/1 para cerrar PAD entre reintentos).
-- **Limpieza** de `turnos*.csv` **e** `invitaciones_*.csv` viejos a `backup_downloads/` (las 14 invitaciones que había eran basura de feb–abr 2026).
-- **Versión de diagnóstico:** `prueba.bat` + `prueba_watch.py` → vigila Downloads y escribe `progreso.md` con timeline + veredicto.
-- **Bug resuelto:** `run.bat` se había guardado con BOM + saltos LF → se rompía todo en CMD. Se normalizó a **ASCII + CRLF**. ⚠️ Recordar normalizar SIEMPRE los `.bat` después de editarlos.
-
-## Pendientes menores
-- Confirmar si el flujo también baja `invitaciones` o son aparte.
-- Crear `LEEME.txt` (checklist de ARQUITECTURA).
-- Probar `run.bat` end-to-end recién cuando el disparo del flujo funcione (con los Excel BASE cerrados).
+1. **Probar `run.bat` end-to-end en la máquina real** (con los BASE cerrados).
+   Primera corrida: verificar que la descarga automática pasa el proxy de la
+   empresa; si no, queda el fallback manual (bajar CSV a Downloads).
+2. **`codigo_prestador` (invitaciones):** Luciano va a copiar la fórmula que
+   usa (¿BUSCARV contra presmed primero y `id_lugar` sin el primer dígito solo
+   para N/D, como dice el instructivo? ¿o siempre `id_lugar` como hace hoy
+   `concatenar_invitaciones.py`?). Ajustar PASO 5/6 del script según eso.
+3. **Pulir invitaciones** cuando se confirme la regla: hoy borra
+   `valor_identificacion_secundario_paciente`; confirmar si hay más columnas.
+4. **Camino 2 (PAD):** replicar descarga + limpieza + pegado con Power Automate
+   Desktop. Piezas que ya sirven: los Office Scripts corregidos, y el patrón
+   "copiar archivo plantilla" para el rollover.
+5. **Seguridad:** el PDF instructivo del repo tiene usuario y contraseña reales
+   del portal en texto plano (y quedó en el historial de git). Rotar esa
+   contraseña y/o sacar el PDF.
 
 ## Archivos del proyecto
+
 | Archivo | Qué es |
 |---|---|
-| `run.bat` | Orquestador con reintentos (versión final). |
-| `compilar2.py` | Motor de turnos. |
-| `concatenar_invitaciones.py` | Motor de invitaciones. |
-| `prueba.bat` | Lanza el diagnóstico. |
-| `prueba_watch.py` | Watcher (⚠️ sobrescribe `progreso.md` cada corrida). |
-| `progreso.md` | Salida del diagnóstico (efímera). |
-| `estado.txt` / `log.txt` | Estado y log de `run.bat`. |
+| `run.bat` | Orquestador v2 (sin PAD). |
+| `descargar_turnos.py` | Baja el sheet de turnos (solo lectura). |
+| `procesar_disponibilidad.py` | Limpia + valida + pega en DISPONIBILIDAD (con rollover). |
+| `concatenar_invitaciones.py` | Motor de invitaciones (pendiente regla prestador). |
+| `office_scripts/*.ts` | Scripts de Excel corregidos (camino PAD). |
+| `pruebas/probar_disponibilidad.py` | Prueba end-to-end (no toca bases reales). |
+| `muestras/` | Fragmento de BASE - DISPONIBILIDAD para pruebas. |
+| `compilar2.py`, `prueba_watch.py`, `clic_continuar.py`, `prueba.bat` | LEGADO del flujo PAD/MicroStrategy muerto. |
 | `RETOMAR.md` | Este documento. |
